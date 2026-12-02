@@ -10,13 +10,16 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
+import os
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from ..core.errors import ConflictError, NotFoundError
+from ..core.errors import AppError, ConflictError, NotFoundError
 from ..core.file_identity import is_bound_generated_file_id
 from ..schemas.structure import StructureSummary
 
@@ -62,13 +65,19 @@ class FileStore:
 
     def __init__(self, root: Path, ttl_seconds: int = 24 * 3600) -> None:
         self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
         self._ttl = ttl_seconds
         self._files: Dict[str, FileRecord] = {}
         self._structures: Dict[str, StructureRecord] = {}
         self._index_path = (root.parent / "structs.index.json")
-        self._load_index()
-        self._persist()
+        self._index_error: Optional[str] = None
+        try:
+            self._root.mkdir(parents=True, exist_ok=True)
+            if not self._load_index():
+                self._persist()
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError, AppError):
+            # This store is constructed during API import. Preserve the source
+            # and disable only file/structure operations, not the whole app.
+            self._index_error = "FILE_STORE_UNAVAILABLE"
 
     # ------------------------------------------------------------- helpers
     def _new_id(self, prefix: str) -> str:
@@ -77,9 +86,19 @@ class FileStore:
     def _path_for(self, file_id: str) -> Path:
         return self._root / file_id
 
+    def _ensure_available(self) -> None:
+        if self._index_error is not None:
+            raise AppError(
+                "FILE_STORE_UNAVAILABLE",
+                "文件与结构索引不可用，已停止写入与清理；请检查磁盘权限或恢复 structs.index.json 后重启应用",
+                503,
+                retryable=True,
+            )
+
     def _persist(self) -> None:
         """把当前索引（files + structures 元数据）写回磁盘。"""
 
+        self._ensure_available()
         data = {
             "version": 1,
             "files": {
@@ -95,7 +114,6 @@ class FileStore:
                     "touched_at": rec.touched_at,
                 }
                 for fid, rec in self._files.items()
-                if self._path_for(rec.file_id).exists()
             },
             "structures": {
                 sid: {
@@ -109,49 +127,118 @@ class FileStore:
                 for sid, rec in self._structures.items()
             },
         }
+        temporary = None
         try:
-            tmp = self._index_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1),
-                           encoding="utf-8")
-            tmp.replace(self._index_path)
-        except OSError:
-            # 磁盘不可写（只读环境）时保持内存模式，不抛错影响功能。
-            pass
+            fd, temporary = tempfile.mkstemp(dir=self._index_path.parent,
+                                             prefix=".structs_", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False, indent=1, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._index_path)
+        except (OSError, ValueError, TypeError):
+            self._index_error = "FILE_STORE_UNAVAILABLE"
+            self._ensure_available()
+        finally:
+            if temporary is not None:
+                try:
+                    Path(temporary).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
-    def _load_index(self) -> None:
+    def _load_index(self) -> bool:
+        """Load a complete valid index, or protect it without publishing rows.
+
+        A missing index denotes a new store only when its payload directory is
+        empty. A normal reopen never rewrites the index at initialization.
+        """
         try:
             raw = self._index_path.read_text(encoding="utf-8")
-            data = json.loads(raw)
-        except (OSError, ValueError):
-            return
-        for fid, d in (data.get("files") or {}).items():
-            rec_path = self._path_for(fid)
-            if not rec_path.exists():
-                continue
+        except FileNotFoundError:
+            # This directory is owned by FileStore and contains payloads only.
+            # Existing bytes without their index require recovery, not an empty
+            # replacement that would conceal the lost ownership/structure IDs.
+            if next(self._root.iterdir(), None) is not None:
+                raise ValueError("Missing file index for existing payloads")
+            return False
+        data = json.loads(raw)
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 1
+                or not isinstance(data.get("files"), dict)
+                or not isinstance(data.get("structures"), dict)):
+            raise ValueError("Invalid file index containers")
+
+        def identifier(value):
+            if (not isinstance(value, str) or not value or value in {".", ".."}
+                    or any(char in value for char in "/\\:")
+                    or any(ord(char) < 32 for char in value)):
+                raise ValueError("Invalid file index identifier")
+            return value
+
+        def timestamp(row, key):
+            # Every v1 writer persisted both times. Missing times are damage,
+            # not epoch zero: a zero fallback lets TTL cleanup delete the source.
+            value = row.get(key)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
+                raise ValueError("Invalid file index timestamp")
+            return float(value)
+
+        files = {}
+        structures = {}
+        file_fields = {"file_id", "name", "kind", "size_bytes", "sha256",
+                       "file_status", "expires_at", "created_at", "touched_at"}
+        structure_fields = {"structure_id", "file_id", "summary", "created_at", "touched_at"}
+        # These summary fields were emitted by the original v1 writer. Later
+        # optional fields may be absent when reopening an older installation.
+        summary_fields = {"source_file", "formula", "elements", "counts",
+                          "atom_count", "lattice", "poscar_text"}
+        for fid, d in data["files"].items():
+            identifier(fid)
+            if (not isinstance(d, dict) or not file_fields <= d.keys()
+                    or d["file_id"] != fid):
+                raise ValueError("Invalid file index record")
+            if any(not isinstance(d[key], str)
+                   for key in ("name", "kind", "sha256", "file_status", "expires_at")):
+                raise ValueError("Invalid file index text field")
+            size = d["size_bytes"]
+            if type(size) is not int or size < 0:
+                raise ValueError("Invalid file index size")
             rec = FileRecord(
-                file_id=d.get("file_id", fid),
-                name=d.get("name", ""),
-                kind=d.get("kind", ""),
-                size_bytes=int(d.get("size_bytes", 0)),
-                sha256=d.get("sha256", ""),
-                path=rec_path,
-                file_status=d.get("file_status", "ready"),
-                expires_at=d.get("expires_at", ""),
-                created_at=float(d.get("created_at", 0.0)),
-                touched_at=float(d.get("touched_at", 0.0)),
+                file_id=d["file_id"],
+                name=d["name"],
+                kind=d["kind"],
+                size_bytes=size,
+                sha256=d["sha256"],
+                path=self._path_for(fid),
+                file_status=d["file_status"],
+                expires_at=d["expires_at"],
+                created_at=timestamp(d, "created_at"),
+                touched_at=timestamp(d, "touched_at"),
             )
-            self._files[fid] = rec
-        for sid, d in (data.get("structures") or {}).items():
-            summary = StructureSummary.model_validate(d.get("summary") or {})
+            files[fid] = rec
+        for sid, d in data["structures"].items():
+            identifier(sid)
+            if (not isinstance(d, dict) or not structure_fields <= d.keys()
+                    or d["structure_id"] != sid
+                    or not isinstance(d["summary"], dict)
+                    or not summary_fields <= d["summary"].keys()
+                    or (d.get("normalized_notes") is not None
+                        and not isinstance(d["normalized_notes"], str))):
+                raise ValueError("Invalid structure index record")
+            identifier(d["file_id"])
+            summary = StructureSummary.model_validate(d["summary"])
             rec = StructureRecord(
-                structure_id=d.get("structure_id", sid),
-                file_id=d.get("file_id", ""),
+                structure_id=d["structure_id"],
+                file_id=d["file_id"],
                 summary=summary,
                 normalized_notes=d.get("normalized_notes"),
-                created_at=float(d.get("created_at", 0.0)),
-                touched_at=float(d.get("touched_at", 0.0)),
+                created_at=timestamp(d, "created_at"),
+                touched_at=timestamp(d, "touched_at"),
             )
-            self._structures[sid] = rec
+            structures[sid] = rec
+        self._files, self._structures = files, structures
+        return True
 
     # ------------------------------------------------------------- file API
     def store_file(self, name: str, kind: str, data: bytes) -> FileRecord:
@@ -159,6 +246,7 @@ class FileStore:
 
     def register_file(self, file_id: str, name: str, kind: str, data: bytes) -> FileRecord:
         """按指定 file_id 注册文件（生成产物以文件树中的 file_id 供预览）。"""
+        self._ensure_available()
         dest = self._path_for(file_id)
         existing = self._files.get(file_id)
         # Protect only generated identities; ordinary upload/diagnosis registration
@@ -186,6 +274,7 @@ class FileStore:
         return record
 
     def get_file(self, file_id: str) -> FileRecord:
+        self._ensure_available()
         record = self._files.get(file_id)
         if record is None or time.time() - record.touched_at > self._ttl:
             raise NotFoundError("FILE_NOT_FOUND", "unknown or expired file id")
@@ -208,6 +297,7 @@ class FileStore:
         summary: StructureSummary,
         normalized_poscar_file_id: Optional[str] = None,
     ) -> StructureRecord:
+        self._ensure_available()
         sid = self._new_id("str")
         summary = summary.model_copy(update={"structure_id": sid}, deep=True)
         record = StructureRecord(
@@ -221,6 +311,7 @@ class FileStore:
         return record
 
     def get_structure(self, structure_id: str) -> StructureRecord:
+        self._ensure_available()
         record = self._structures.get(structure_id)
         if record is None or time.time() - record.touched_at > self._ttl:
             raise NotFoundError("STRUCTURE_NOT_FOUND",
@@ -230,6 +321,8 @@ class FileStore:
         return record
 
     def cleanup_expired(self) -> None:
+        if self._index_error is not None:
+            return
         now = time.time()
         for fid, rec in list(self._files.items()):
             if now - rec.touched_at > self._ttl:

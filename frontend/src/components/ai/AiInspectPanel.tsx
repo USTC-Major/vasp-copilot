@@ -32,7 +32,8 @@ const AiInspectPanel: React.FC<AiInspectPanelProps> = ({ job, inspecting, onInsp
       >
         <Text type="secondary">把超算跑完的结果目录打包成 zip 上传，AI 会自动识别并检查。 </Text>
         <div style={{ marginTop: 12 }}>
-          <DiagnosisUploadPanel onDetected={(id, det) => { setDiagnosisId(id); setDetected(det); }} />
+          <DiagnosisUploadPanel onDetected={(id, det) => { setDiagnosisId(id); setDetected(det); }}
+            onReset={() => { setDiagnosisId(null); setDetected(null); }} />
         </div>
       </Card>
 

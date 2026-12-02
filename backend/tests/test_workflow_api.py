@@ -116,6 +116,38 @@ def test_generate_and_download_roundtrip():
     assert any("02_static/POSCAR" in n for n in names)
 
 
+@pytest.mark.parametrize("tasks", [["static", "dos"], ["relax", "static", "dos"]])
+def test_dos_paired_inheritance_survives_plan_replay_and_zip_download(tasks):
+    import json
+
+    suffix = "_".join(tasks)
+    diag_id = _seed_run("diag_dos_structure_" + suffix)
+    planned = client.post("/api/v1/workflows/plan", json={"diagnosis_id": diag_id, "workflow": {
+        "workflow_id": "wf_dos_structure_" + suffix, "requested_tasks": tasks, "confirm": True,
+    }})
+    assert planned.status_code == 200, planned.text
+    plan = planned.json()["data"]
+    dependencies = plan["file_inheritance_plan"]["dependencies"]
+    dos_dependencies = [dep for dep in dependencies if dep["to_step_id"] == "03_dos"]
+    assert [(dep["source_file"], dep["target_file"]) for dep in dos_dependencies] == [
+        ("POSCAR", "POSCAR"), ("CHGCAR", "CHGCAR"),
+    ]
+    assert next(step for step in plan["steps"] if step["step_id"] == "03_dos")["depends_on"] == ["02_static"]
+
+    generated = client.post("/api/v1/workflows/generate", json={"workflow_id": plan["workflow_id"]})
+    assert generated.status_code == 200, generated.text
+    downloaded = client.get(generated.json()["data"]["download_url"])
+    assert downloaded.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(downloaded.content)) as archive:
+        bundled = json.loads(archive.read("workflow_plan.json"))
+        assert bundled["file_inheritance_plan"]["dependencies"] == dependencies
+        assert b"ICHARG = 11" in archive.read("03_dos/INCAR")
+        readme = archive.read("README_run_order.md").decode()
+        assert "| `02_static` | POSCAR | `03_dos` | POSCAR |" in readme
+        assert "| `02_static` | CHGCAR | `03_dos` | CHGCAR |" in readme
+        assert "覆盖生成包中的 `03_dos/POSCAR`" in readme
+
+
 def test_generate_without_confirmation_is_409():
     diag_id = _seed_run("diag_conf_needed")
     payload = {"diagnosis_id": diag_id, "workflow": {

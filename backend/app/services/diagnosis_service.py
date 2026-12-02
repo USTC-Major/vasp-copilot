@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Optional
 
+from ..core.errors import ValidationError
 from ..diagnostics.engine import DiagnosisEngine
 from ..diagnostics.magnetic_analysis import build_magnetic_analysis
 from ..diagnostics.fixes import FixGenerator, assess_fix_delivery, fix_reason_fields, _new_fix_id
@@ -79,12 +80,17 @@ def _kind_for(name: str) -> str:
     return "other"
 
 
-def detect_files(base_dir: Path) -> DetectedRun:
+def _is_job_log(name: str) -> bool:
+    return (_kind_for(name) == "other" and not name.upper().startswith("POTCAR")
+            and any(k in name.lower() for k in _JOB_LOG_KEYWORDS))
+
+
+def detect_files(base_dir: Path, *, recursive: bool = True) -> DetectedRun:
     files: list[DetectedFile] = []
     present: set[str] = set()
     candidate_logs: list[str] = []
     root_name = base_dir.name
-    for child in sorted(base_dir.rglob("*")):
+    for child in sorted(base_dir.rglob("*") if recursive else base_dir.iterdir()):
         if not child.is_file():
             continue
         rel = str(child.relative_to(base_dir)).replace("\\", "/")
@@ -95,7 +101,7 @@ def detect_files(base_dir: Path) -> DetectedRun:
                                   relative_path=rel, size_bytes=size,
                                   sha256=_sha256_of(child)))
         present.add(name.upper())
-        if any(k in name for k in _JOB_LOG_KEYWORDS):
+        if _is_job_log(name):
             candidate_logs.append(rel)
     missing = [r for r in _RECOMMENDED if r not in present]
     # POSCAR/CONTCAR 是结构文件对（设计 4.2/8.1），任一存在即结构就绪。
@@ -195,13 +201,13 @@ def _load_parsed(base_dir: Path, job_log: Optional[str]) -> ParsedRunData:
                 parsed.vasprun = None
         parsed.source_files.append(vasprun_path.name)
 
-    candidates = []
-    if job_log:
+    candidates = sorted(child.name for child in base_dir.iterdir()
+                        if child.is_file() and child.resolve().parent == base_dir.resolve()
+                        and _is_job_log(child.name))
+    if job_log is not None:
+        if job_log not in candidates:
+            raise ValidationError("INVALID_JOB_LOG", "请选择当前计算目录中已识别的作业日志。")
         candidates = [job_log]
-    else:
-        for child in sorted(base_dir.iterdir()):
-            if child.is_file() and any(k in child.name for k in _JOB_LOG_KEYWORDS):
-                candidates.append(child.name)
     for c in candidates:
         p = base_dir / c
         if p.is_file():
@@ -260,9 +266,28 @@ class DiagnosisService:
         self._fixer = FixGenerator()
         self._reporter = ReportGenerator()
 
+    def run_record(self, record, *, selected_root=None, job_log=None, llm_explanation=False, settings=None):
+        root = record.resolve_run_root(selected_root)
+        directory = record.base_dir / root
+        # Upload lists use archive-relative paths; the run parser consumes local basenames.
+        if root != "." and job_log and job_log.startswith(root + "/"):
+            job_log = job_log[len(root) + 1:]
+        parsed = _load_parsed(directory, job_log)
+        result, body, files = self.run_diagnosis(parsed, directory, llm_explanation, settings,
+                                                 display_root=root)
+        result.diagnosis_id = record.diagnosis_id
+        record.selected_root = root
+        record.result = result
+        record.report_text = body
+        record.report_metadata = result.report
+        record.fix_files = {result.recommended_fixes[0].fix_id: files} if result.recommended_fixes and files else {}
+        delivery, _, record.fix_files = record.fix_delivery()
+        record.diagnosis_status = "succeeded"
+        return result, delivery
+
     def run_diagnosis(self, parsed: ParsedRunData,
                       base_dir: Path, llm_explanation: bool = False,
-                      settings=None):
+                      settings=None, *, display_root: Optional[str] = None):
         issues = self._engine.run(parsed)
 
         fix: Optional[RecommendedFix] = None
@@ -283,11 +308,14 @@ class DiagnosisService:
         fixes = [fix] if fix is not None else []
 
         nxt = compute_next_step(issues=issues, fixes=fixes)
+        detected = detect_files(base_dir, recursive=False)
+        if display_root is not None:
+            detected.root = display_root
         result = DiagnosisResult(
             diagnosis_id="",
             diagnosis_status=DiagnosisStatus.SUCCEEDED,
             summary=_make_summary(issues),
-            detected_run=detect_files(base_dir),
+            detected_run=detected,
             issues=issues,
             recommended_fixes=fixes,
             missing_evidence=list(parsed.incar.unknown),

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from ...core.errors import (ConflictError, NotFoundError,
                                 SecurityError, UnsupportedMediaTypeError)
 from ...schemas.api import ApiEnvelope
-from ...services.diagnosis_service import DiagnosisService, _load_parsed, detect_files
+from ...services.diagnosis_service import DiagnosisService, detect_files
 from ...llm import get_explainer
 from .deps import extractor, get_request_id, settings, store
 
@@ -49,11 +49,12 @@ async def upload(file: UploadFile = File(...),
     dest = Path(settings.data_dir) / "runs" / diag_id
     extractor.extract(data, dest)
     detected = detect_files(dest)
-    store.create(diag_id, detected, dest, session_id=session_id)
+    record = store.create(diag_id, detected, dest, session_id=session_id)
     return ApiEnvelope(request_id=x_request_id, data={
         "diagnosis_id": diag_id,
         "diagnosis_status": "uploaded",
         "session_id": session_id,
+        "candidate_roots": record.candidate_roots(),
         "detected": detected.model_dump(exclude_none=True),
         "detected_run": detected.model_dump(exclude_none=True),
     })
@@ -63,18 +64,9 @@ async def upload(file: UploadFile = File(...),
 async def run(req: RunRequest,
               x_request_id: str = Depends(get_request_id)) -> ApiEnvelope:
     record = store.get(req.diagnosis_id)
-    parsed = _load_parsed(record.base_dir, req.job_log)
-    result, body, fix_files = diagnosis_service.run_diagnosis(
-        parsed, record.base_dir, llm_explanation=req.llm_explanation,
-        settings=settings)
-    result.diagnosis_id = req.diagnosis_id
-    record.result = result
-    record.report_text = body
-    record.report_metadata = result.report
-    record.fix_files = {result.recommended_fixes[0].fix_id: fix_files} \
-        if result.recommended_fixes and fix_files else {}
-    delivery, _, record.fix_files = record.fix_delivery()
-    record.diagnosis_status = "succeeded"
+    result, delivery = diagnosis_service.run_record(
+        record, selected_root=req.selected_root, job_log=req.job_log,
+        llm_explanation=req.llm_explanation, settings=settings)
     store.put(record)
 
     counts: dict[str, int] = {}
@@ -303,9 +295,9 @@ async def preview(
     x_request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope:
     record = store.get(diagnosis_id)
-    root = record.base_dir.resolve()
+    root = record.result_dir.resolve()
     candidate = (root / path.lstrip("/")).resolve()
-    if not str(candidate).startswith(str(root)):
+    if not candidate.is_relative_to(root) or (record.selected_root is not None and candidate.parent != root):
         raise SecurityError("PATH_TRAVERSAL", "path escapes run root")
     if not candidate.is_file():
         raise NotFoundError("FILE_NOT_FOUND", "file not found")

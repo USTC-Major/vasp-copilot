@@ -6,7 +6,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict
 
 from ..core.config import Settings
-from ..core.errors import NotFoundError
+from ..core.errors import NotFoundError, ValidationError
 from ..diagnostics.fixes import FixGenerator, fix_reason_fields, _new_fix_id
 from ..llm import get_explainer
 from ..schemas.fix import RecommendedFix
@@ -183,18 +183,11 @@ class DoctorTools:
                                            or len(str(args.resources)) > 8192):
             return ToolResult(ok=False, error_code="RESOURCES_TOO_LARGE",
                               error_message="resources 超过上限")
-        parsed = _load_parsed(record.base_dir, None)
-        result, body, fix_files = self._service.run_diagnosis(
-            parsed, record.base_dir, llm_explanation=False,
-            settings=self._settings)
-        result.diagnosis_id = args.diagnosis_id
-        record.result = result
-        record.report_text = body
-        record.report_metadata = result.report
-        record.fix_files = {result.recommended_fixes[0].fix_id: fix_files} \
-            if result.recommended_fixes and fix_files else {}
-        delivery, _, record.fix_files = record.fix_delivery()
-        record.diagnosis_status = "succeeded"
+        try:
+            result, delivery = self._service.run_record(record, selected_root=args.selected_root,
+                                                       settings=self._settings)
+        except ValidationError as exc:
+            return ToolResult(ok=False, error_code=exc.code, error_message=exc.message)
         self._store.put(record)
         return ToolResult(ok=True, data={
             **delivery,
@@ -236,8 +229,8 @@ class DoctorTools:
                     "issue_ids": args.issue_ids,
                 }])
         selected = [i for i in record.result.issues if i.issue_id in set(args.issue_ids)]
-        parsed = _load_parsed(record.base_dir, None)
-        incar_text = _read_incar(record.base_dir)
+        parsed = _load_parsed(record.result_dir, None)
+        incar_text = _read_incar(record.result_dir)
         try:
             fix, fix_files = self._fixer.generate(parsed=parsed, issues=selected,
                                                   incar_text=incar_text)

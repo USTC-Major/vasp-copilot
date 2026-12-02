@@ -3,6 +3,7 @@
 任务列表 → 有序 step DAG + FileInheritancePlan。
 MVP 固定继承语义（7.20 节）：
 - relax/CONTCAR → static/POSCAR
+- static/POSCAR → dos/POSCAR（上游实际使用的结构，与 CHGCAR 配套）
 - static/CHGCAR → dos/CHGCAR
 - static/CHGCAR → band/CHGCAR（band 需 ENABLE_BAND_WORKFLOW）
 
@@ -42,6 +43,7 @@ TASK_PRODUCES = {
 # (上游任务, 源文件, 下游任务, 目标文件)
 INHERITANCE_EDGES = (
     (TaskType.RELAX, "CONTCAR", TaskType.STATIC, "POSCAR"),
+    (TaskType.STATIC, "POSCAR", TaskType.DOS, "POSCAR"),
     (TaskType.STATIC, "CHGCAR", TaskType.DOS, "CHGCAR"),
     (TaskType.STATIC, "CHGCAR", TaskType.BAND, "CHGCAR"),
 )

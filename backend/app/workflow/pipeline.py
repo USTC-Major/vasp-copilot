@@ -197,6 +197,9 @@ class WorkflowGenerationPipeline:
         files: Dict[str, str | bytes] = {}
         for step in steps:
             composition = compositions[step.step_id]
+            # Downstream structures are generation-time placeholders. The shared
+            # inheritance plan tells the user which actual upstream POSCAR or
+            # CONTCAR must replace them before execution.
             files[f"{step.directory}/POSCAR"] = self.final_poscar(request)
             if step.step_id in potcar_files:
                 files[f"{step.directory}/POTCAR"] = potcar_files[step.step_id]

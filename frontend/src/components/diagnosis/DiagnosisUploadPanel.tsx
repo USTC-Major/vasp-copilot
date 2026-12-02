@@ -2,7 +2,7 @@
 // DiagnosisUploadPanel — 上传 zip，展示文件检测结果
 // ============================================================
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Upload, Card, Descriptions, Tag, List, Alert, Spin, Button, Typography } from 'antd';
 import { InboxOutlined, FileSearchOutlined, CheckCircleOutlined, WarningOutlined } from '@ant-design/icons';
 import type { UploadProps } from 'antd';
@@ -16,29 +16,51 @@ const { Dragger } = Upload;
 const { Text } = Typography;
 
 interface DiagnosisUploadPanelProps {
-  onDetected: (diagnosisId: string, detected: DetectedRun) => void;
+  onDetected: (diagnosisId: string, detected: DetectedRun, candidateRoots?: string[]) => void;
+  onReset?: () => void;
 }
 
-const DiagnosisUploadPanel: React.FC<DiagnosisUploadPanelProps> = ({ onDetected }) => {
+const DiagnosisUploadPanel: React.FC<DiagnosisUploadPanelProps> = ({ onDetected, onReset }) => {
   const [detected, setDetected] = useState<DetectedRun | null>(null);
-  const [, setDiagnosisId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const generation = useRef(0);
+  const mounted = useRef(true);
 
   const uploadMutation = useDiagnosisUpload();
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; generation.current += 1; };
+  }, []);
+
+  const resetUpload = useCallback(() => {
+    generation.current += 1;
+    setDetected(null); setUploading(false); setError(null);
+    uploadMutation.reset();
+    onReset?.();
+  }, [uploadMutation, onReset]);
 
   const handleUpload = useCallback(async (file: File) => {
+    resetUpload();
+    const current = generation.current;
     const flags = getFeatureFlags();
     if (file.size > flags.MAX_UPLOAD_SIZE_MB * 1024 * 1024) {
+      setError(new Error(`文件超过 ${flags.MAX_UPLOAD_SIZE_MB}MB 上限，请重新选择。`));
       return false;
     }
+    setUploading(true);
     try {
       const result = await uploadMutation.mutateAsync(file);
+      if (!mounted.current || current !== generation.current) return false;
       setDetected(result.detected_run);
-      onDetected(result.diagnosis_id, result.detected_run);
-    } catch {
-      // handled by error display
+      onDetected(result.diagnosis_id, result.detected_run, result.candidate_roots);
+    } catch (cause) {
+      if (mounted.current && current === generation.current) setError(cause instanceof Error ? cause : new Error('上传失败，请重新选择。'));
+    } finally {
+      if (mounted.current && current === generation.current) setUploading(false);
     }
     return false;
-  }, [uploadMutation, onDetected]);
+  }, [uploadMutation, onDetected, resetUpload]);
 
   const uploadProps: UploadProps = {
     name: 'file',
@@ -55,8 +77,8 @@ const DiagnosisUploadPanel: React.FC<DiagnosisUploadPanelProps> = ({ onDetected 
   return (
     <Card title="上传计算目录" bordered={false} className="diagnosis-upload-panel">
       {!detected && (
-        <Dragger {...uploadProps} disabled={uploadMutation.isPending}>
-          {uploadMutation.isPending ? (
+        <Dragger {...uploadProps} disabled={uploading}>
+          {uploading ? (
             <div style={{ padding: 24 }}>
               <Spin size="large" />
               <p style={{ marginTop: 12, color: 'var(--diag-muted, #999)' }} role="status">正在扫描文件...</p>
@@ -75,9 +97,9 @@ const DiagnosisUploadPanel: React.FC<DiagnosisUploadPanelProps> = ({ onDetected 
         </Dragger>
       )}
 
-      {uploadMutation.error && (
+      {error && (
         <div style={{ marginTop: 12 }}>
-          <ErrorAlert error={uploadMutation.error} onRetry={() => uploadMutation.reset()} />
+          <ErrorAlert error={error} onRetry={resetUpload} />
         </div>
       )}
 
@@ -134,13 +156,11 @@ const DiagnosisUploadPanel: React.FC<DiagnosisUploadPanelProps> = ({ onDetected 
             />
           )}
 
-          <div style={{ marginTop: 12 }}>
-            <Button onClick={() => { uploadMutation.reset(); setDetected(null); setDiagnosisId(null); }}>
-              重新上传
-            </Button>
-          </div>
         </div>
       )}
+      {(detected || uploading) && <div style={{ marginTop: 12 }}>
+        <Button onClick={resetUpload}>重新上传</Button>
+      </div>}
     </Card>
   );
 };

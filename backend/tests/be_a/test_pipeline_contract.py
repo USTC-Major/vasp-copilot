@@ -27,6 +27,43 @@ Direct
 """
 
 
+@pytest.mark.parametrize("include_relax", [False, True])
+def test_dos_uses_actual_static_structure_when_following_bundle_inheritance(nacl_request, include_relax):
+    """Offline runtime-file simulation; no VASP calculation or convergence claim."""
+    nacl_request.requested_tasks = ([TaskType.RELAX] if include_relax else []) + [TaskType.STATIC, TaskType.DOS]
+    pipeline = WorkflowGenerationPipeline()
+    preview = pipeline.preview_plan(nacl_request)
+    result = pipeline.generate(nacl_request)
+    dependencies = result.file_inheritance_plan.dependencies
+    assert preview["file_inheritance_plan"]["dependencies"] == [dep.model_dump(mode="json") for dep in dependencies]
+
+    runtime_files = dict(result.bundle.files)
+    initial = runtime_files["02_static/POSCAR"]
+    # A changed cell and atomic position represent a completed relaxation or
+    # the user's actual static input, rather than the ZIP's original geometry.
+    actual = initial.decode().replace("5.6", "5.8").replace("0.5 0.5 0.5", "0.45 0.5 0.5").encode()
+    assert actual != initial
+    if include_relax:
+        runtime_files["01_relax/CONTCAR"] = actual
+    else:
+        runtime_files["02_static/POSCAR"] = actual
+
+    for step in result.steps:
+        for dep in dependencies:
+            if dep.to_step_id == step.step_id:
+                runtime_files[f"{dep.to_step_id}/{dep.target_file}"] = runtime_files[f"{dep.from_step_id}/{dep.source_file}"]
+        if step.task == "static":
+            # Only a synthetic paired density marker, not a physical CHGCAR.
+            runtime_files["02_static/CHGCAR"] = runtime_files["02_static/POSCAR"] + b"\nsynthetic density marker\n"
+    assert runtime_files["03_dos/POSCAR"] == actual
+    assert runtime_files["03_dos/CHGCAR"] == runtime_files["02_static/CHGCAR"]
+    assert runtime_files["03_dos/CHGCAR"].startswith(runtime_files["03_dos/POSCAR"])
+    assert b"ICHARG = 11" in result.bundle.files["03_dos/INCAR"]
+    readme = result.bundle.files["README_run_order.md"].decode()
+    assert "`02_static/POSCAR` 和 `02_static/CHGCAR` 一起复制到 `03_dos/`" in readme
+    assert "覆盖生成包中的 `03_dos/POSCAR`" in readme
+
+
 def test_si2_static_standard_scf_generates_gamma_9_with_same_structure_and_scheduler():
     """Replay the accepted Si2 static options through the real generation pipeline."""
     source_sha = hashlib.sha256(SI2_POSCAR.encode("utf-8")).hexdigest()

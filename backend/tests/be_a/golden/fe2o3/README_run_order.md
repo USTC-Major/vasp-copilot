@@ -35,7 +35,10 @@
 | 上游 step | 源文件 | 下游 step | 目标文件 | 需上游诊断通过 |
 |---|---|---|---|---|
 | `01_relax` | CONTCAR | `02_static` | POSCAR | True |
+| `02_static` | POSCAR | `03_dos` | POSCAR | True |
 | `02_static` | CHGCAR | `03_dos` | CHGCAR | True |
+
+**DOS 结构与电荷密度必须配套**：完成 static 并确认诊断通过后，将 `02_static/POSCAR` 和 `02_static/CHGCAR` 一起复制到 `03_dos/`，覆盖生成包中的 `03_dos/POSCAR`。这里的 POSCAR 必须是 static 实际使用的结构；若包含 relax，先完成 `01_relax/CONTCAR` → `02_static/POSCAR` 的继承，再运行 static。生成包中的 DOS 结构是初始占位，不能代表尚未产生的优化结果。
 
 
 ## POTCAR
