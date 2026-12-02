@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from ..core.errors import NotFoundError
+from ..core.errors import NotFoundError, ValidationError
 from ..schemas.detected import DetectedRun
 from ..schemas.report import ReportMetadata
 from ..schemas.result import DiagnosisResult
@@ -29,6 +29,34 @@ class RunRecord:
     created_at: float = field(default_factory=time.time)
     touched_at: float = field(default_factory=time.time)
 
+    selected_root: Optional[str] = None
+
+    def candidate_roots(self) -> list[str]:
+        roots = {Path(f.relative_path or f.path).parent.as_posix()
+                 for f in self.detected.files
+                 if f.kind in {"incar", "oszicar", "outcar", "kpoints", "poscar", "concar", "vasprun", "cif"}}
+        if not roots:
+            roots = {Path(log).parent.as_posix() for log in self.detected.candidate_job_logs}
+        return sorted(roots) or ["."]
+
+    def resolve_run_root(self, requested: Optional[str] = None) -> str:
+        roots = self.candidate_roots()
+        choice = self.selected_root if requested is None else requested
+        if choice is None:
+            if len(roots) != 1:
+                raise ValidationError("DIAGNOSIS_ROOT_REQUIRED", "压缩包包含多个计算目录，请选择本次诊断的目录。")
+            choice = roots[0]
+        if choice not in roots:
+            raise ValidationError("INVALID_DIAGNOSIS_ROOT", "所选目录不属于本次上传的候选计算目录。")
+        path = (self.base_dir / choice).resolve()
+        if not path.is_relative_to(self.base_dir.resolve()) or not path.is_dir():
+            raise ValidationError("INVALID_DIAGNOSIS_ROOT", "所选计算目录不可用。")
+        return choice
+
+    @property
+    def result_dir(self) -> Path:
+        return self.base_dir / (self.selected_root or ".")
+
     def touch(self) -> None:
         self.touched_at = time.time()
 
@@ -37,7 +65,7 @@ class RunRecord:
         from ..diagnostics.fixes import assess_fix_delivery
         incar_text = ""
         for name in ("INCAR", "incar"):
-            path = self.base_dir / name
+            path = self.result_dir / name
             if path.is_file():
                 try:
                     incar_text = path.read_text(encoding="utf-8", errors="replace")

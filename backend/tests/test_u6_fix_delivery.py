@@ -32,8 +32,10 @@ def issue(parameter="NELM", new_value="200", action="set_parameter", auto_fixabl
 
 
 @pytest.fixture
-def flow(tmp_path, monkeypatch):
-    (tmp_path / "INCAR").write_text(TEXT, encoding="utf-8")
+def flow(tmp_path, monkeypatch, request):
+    run_dir = tmp_path / getattr(request, 'param', '.')
+    run_dir.mkdir(exist_ok=True)
+    (run_dir / "INCAR").write_text(TEXT, encoding="utf-8")
     service = DiagnosisService()
     monkeypatch.setattr(service._engine, "run", lambda _: [issue()])
     store = RunStore()
@@ -57,6 +59,7 @@ def download(client):
     return client.get("/api/v1/diagnosis/diag_u6/download-fix")
 
 
+@pytest.mark.parametrize('flow', ['.', 'nested-run'], indirect=True)
 def test_valid_zip_matches_get_diff_json_manual_and_original(flow):
     client, _, record = flow
     assert run(client)["fix_available"] is True
@@ -64,7 +67,7 @@ def test_valid_zip_matches_get_diff_json_manual_and_original(flow):
     fix = data["recommended_fixes"][0]
     assert data["fix_reason_code"] == fix["reason_code"] == "candidate_ready"
     assert data["fix_available"] is True
-    before = record.base_dir.joinpath("INCAR").read_bytes()
+    before = record.result_dir.joinpath("INCAR").read_bytes()
     response = download(client)
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
@@ -79,7 +82,7 @@ def test_valid_zip_matches_get_diff_json_manual_and_original(flow):
     assert "- NELM = 60\n+ NELM = 200" == fix["diff"]
     assert "| `NELM` | replace | 60 | 200 |" in manual
     assert all(step in manual for step in fix["manual_steps"])
-    assert record.base_dir.joinpath("INCAR").read_bytes() == before
+    assert record.result_dir.joinpath("INCAR").read_bytes() == before
     assert get(client)["recommended_fixes"][0]["fix_status"] == "generated"
     assert client.get("/api/v1/diagnosis/diag_u6/report").status_code == 200
 

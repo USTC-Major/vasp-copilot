@@ -169,7 +169,7 @@ def _read_structure_text(base_dir: Path):
 def _structure_from_diagnosis(diagnosis_id: str) -> StructureContext:
     """IR-05: map a stored doctor run structure to a BE-A StructureContext."""
     record = store.get(diagnosis_id)
-    text, source = _read_structure_text(record.base_dir)
+    text, source = _read_structure_text(record.base_dir / record.resolve_run_root())
     if text is None:
         raise NotFoundError(
             "STRUCTURE_NOT_FOUND",

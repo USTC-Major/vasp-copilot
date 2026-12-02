@@ -446,6 +446,19 @@ export interface DetectedRun {
   candidate_job_logs?: string[];
 }
 
+export interface DiagnosisUploadResult {
+  request_id: string;
+  diagnosis_id: string;
+  detected_run: DetectedRun;
+  /** Paths relative to the ZIP root; '.' identifies the ZIP root itself. */
+  candidate_roots?: string[];
+}
+
+export interface DiagnosisRunRequest {
+  diagnosis_id: string;
+  selected_root?: string;
+}
+
 export interface Evidence {
   evidence_id: string;
   file: string;

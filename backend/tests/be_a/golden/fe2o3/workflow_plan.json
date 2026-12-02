@@ -54,6 +54,30 @@
           "RUNTIME_OUTPUT_MISSING",
           "UPSTREAM_DIAGNOSIS_BLOCKING"
         ],
+        "dependency_id": "dep_static_poscar",
+        "dependency_type": "runtime_file",
+        "evidence": [],
+        "from_step_id": "02_static",
+        "required": true,
+        "requires_upstream_diagnosis_pass": true,
+        "satisfied": false,
+        "source_file": "POSCAR",
+        "target_file": "POSCAR",
+        "to_step_id": "03_dos",
+        "validation": {
+          "checks": [
+            "SOURCE_EXISTS",
+            "SOURCE_NONEMPTY",
+            "UPSTREAM_NOT_BLOCKING"
+          ],
+          "passed": false
+        }
+      },
+      {
+        "blocking_codes": [
+          "RUNTIME_OUTPUT_MISSING",
+          "UPSTREAM_DIAGNOSIS_BLOCKING"
+        ],
         "dependency_id": "dep_static_chgcar",
         "dependency_type": "runtime_file",
         "evidence": [],
@@ -576,6 +600,7 @@
         "OUTCAR"
       ],
       "requires_runtime_outputs": [
+        "02_static/POSCAR",
         "02_static/CHGCAR"
       ],
       "runnable": false,

@@ -36,7 +36,26 @@ class TestPlanner:
             for dep in dependencies
         ]
         assert ("01_relax", "CONTCAR", "02_static", "POSCAR") in edges
+        assert ("02_static", "POSCAR", "03_dos", "POSCAR") in edges
         assert ("02_static", "CHGCAR", "03_dos", "CHGCAR") in edges
+
+    @pytest.mark.parametrize("tasks", [
+        [TaskType.STATIC, TaskType.DOS],
+        [TaskType.RELAX, TaskType.STATIC, TaskType.DOS],
+    ])
+    def test_dos_inherits_paired_static_inputs_without_repeating_step_dependency(self, tasks):
+        planned = WorkflowPlanner().plan("wf_paired_dos", tasks)
+        dos = next(step for step in planned["steps"] if step.task == "dos")
+        dependencies = planned["file_inheritance_plan"].dependencies
+        dos_dependencies = [dep for dep in dependencies if dep.to_step_id == dos.step_id]
+        assert [(dep.from_step_id, dep.source_file, dep.target_file) for dep in dos_dependencies] == [
+            ("02_static", "POSCAR", "POSCAR"),
+            ("02_static", "CHGCAR", "CHGCAR"),
+        ]
+        assert len({dep.dependency_id for dep in dependencies}) == len(dependencies)
+        assert dos.depends_on == ["02_static"]
+        assert dos.requires_runtime_outputs == ["02_static/POSCAR", "02_static/CHGCAR"]
+        assert all(dep.required and not dep.satisfied for dep in dos_dependencies)
 
     def test_dependencies_satisfied_false_at_generation(self):
         planned = WorkflowPlanner().plan("wf_01", [TaskType.RELAX, TaskType.STATIC])
@@ -49,7 +68,7 @@ class TestPlanner:
         steps = {step.step_id: step for step in planned["steps"]}
         assert steps["01_relax"].requires_runtime_outputs == []
         assert steps["02_static"].requires_runtime_outputs == ["01_relax/CONTCAR"]
-        assert steps["03_dos"].requires_runtime_outputs == ["02_static/CHGCAR"]
+        assert steps["03_dos"].requires_runtime_outputs == ["02_static/POSCAR", "02_static/CHGCAR"]
 
     def test_band_requires_flag(self):
         with pytest.raises(BeAError) as excinfo:

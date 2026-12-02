@@ -39,6 +39,7 @@
 | 上游步骤 | 源文件 | 下游步骤 | 目标文件 | 当前满足 | 提交前检查 |
 |---|---|---|---|---|---|
 | `01_relax` | CONTCAR | `02_static` | POSCAR | false | 源文件实际产生、非空、格式/哈希通过且上游诊断无 blocking |
+| `02_static` | POSCAR | `03_dos` | POSCAR | false | 源文件实际产生、非空、格式/哈希通过且上游诊断无 blocking |
 | `02_static` | CHGCAR | `03_dos` | CHGCAR | false | 源文件实际产生、非空、格式/哈希通过且上游诊断无 blocking |
 
 ## 5. POTCAR 准备

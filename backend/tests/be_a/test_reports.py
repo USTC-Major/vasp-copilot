@@ -37,6 +37,7 @@ class TestSharedInheritancePlan:
         assert json_edges == [
             ("01_relax", "CONTCAR", "02_static", "POSCAR"),
             ("02_static", "CHGCAR", "03_dos", "CHGCAR"),
+            ("02_static", "POSCAR", "03_dos", "POSCAR"),
         ]
 
     def test_readme_renders_every_edge(self, fe2o3_request):
@@ -53,8 +54,10 @@ class TestSharedInheritancePlan:
         result = WorkflowGenerationPipeline().generate(fe2o3_request)
         report = result.bundle.files["INPUT_CHECK_REPORT.md"].decode("utf-8")
         for dep in result.file_inheritance_plan.dependencies:
-            assert dep.from_step_id in report
-            assert f"{dep.source_file}" in report
+            assert (
+                f"| `{dep.from_step_id}` | {dep.source_file} | `{dep.to_step_id}` | {dep.target_file}"
+                in report
+            )
 
     def test_readme_lists_all_steps_in_order(self, fe2o3_request):
         result = WorkflowGenerationPipeline().generate(fe2o3_request)

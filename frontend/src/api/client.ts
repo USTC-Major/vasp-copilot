@@ -183,16 +183,16 @@ export const diagnosisApi = {
   upload: (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    return request<{ request_id: string; diagnosis_id: string; detected_run: import('../types/generated-api').DetectedRun }>('/diagnosis/upload', {
+    return request<import('../types/generated-api').DiagnosisUploadResult>('/diagnosis/upload', {
       method: 'POST',
       body: formData,
     });
   },
 
-  run: (diagnosisId: string) =>
+  run: (input: string | import('../types/generated-api').DiagnosisRunRequest) =>
     request<{ request_id: string } & import('../types/generated-api').DiagnosisResult>('/diagnosis/run', {
       method: 'POST',
-      body: { diagnosis_id: diagnosisId },
+      body: typeof input === 'string' ? { diagnosis_id: input } : input,
     }),
 
   get: (diagnosisId: string) =>

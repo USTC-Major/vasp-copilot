@@ -97,7 +97,7 @@ export function useDiagnosisUpload() {
 
 export function useDiagnosisRun() {
   return useMutation({
-    mutationFn: (diagnosisId: string) => diagnosisApi.run(diagnosisId),
+    mutationFn: (input: string | import('../types/generated-api').DiagnosisRunRequest) => diagnosisApi.run(input),
   });
 }
 

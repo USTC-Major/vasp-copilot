@@ -9,9 +9,10 @@ import LlmExplainPanel from './LlmExplainPanel';
 import './scientific-diagnosis.css';
 
 const explain = vi.hoisted(() => vi.fn(async () => ({ ok: true, answer: '离线验证回答' })));
+const upload = vi.hoisted(() => vi.fn(() => new Promise<never>(() => {})));
 vi.mock('../../hooks/useApi', () => ({
   useFeatureFlags: () => ({ data: {} }),
-  useDiagnosisUpload: () => ({ isPending: true, error: null, reset: vi.fn(), mutateAsync: vi.fn() }),
+  useDiagnosisUpload: () => ({ isPending: false, error: null, reset: vi.fn(), mutateAsync: upload }),
   useDiagnosisCapabilities: () => ({ data: { available: true }, isLoading: false, isError: false }),
   useDiagnosisExplain: () => ({ mutateAsync: explain, isPending: false, isError: false, reset: vi.fn() }),
 }));
@@ -23,7 +24,17 @@ function EmbeddedTools() {
   return <><span data-testid="content-color">{token.colorBgContainer}</span><DiagnosisUploadPanel onDetected={vi.fn()} /><LlmExplainPanel diagnosisId="synthetic" /></>;
 }
 
-beforeEach(() => explain.mockClear());
+beforeEach(() => { explain.mockClear(); upload.mockClear(); });
+
+async function startUpload() {
+  // The panel owns the current upload state so a stale mutation cannot restore it.
+  fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+    target: { files: [new File(['synthetic zip'], 'theme.zip', { type: 'application/zip' })] },
+  });
+  const scan = await screen.findByText('正在扫描文件...');
+  expect(upload).toHaveBeenCalledOnce();
+  return scan;
+}
 
 describe('shared diagnosis component theme boundaries', () => {
   it('keeps shared diagnosis content on its fallback provider at the legacy AI progress route', async () => {
@@ -32,7 +43,7 @@ describe('shared diagnosis component theme boundaries', () => {
     expect(hasScientificContent(fallbackPath)).toBe(false);
     render(<ConfigProvider theme={{ token: { colorBgContainer: '#fafafa' } }}><MemoryRouter initialEntries={[fallbackPath]}><Routes><Route element={<App />}><Route path="*" element={<EmbeddedTools />} /></Route></Routes></MemoryRouter></ConfigProvider>);
     expect(screen.getByTestId('content-color')).toHaveTextContent('#fafafa');
-    const scan = screen.getByText('正在扫描文件...');
+    const scan = await startUpload();
     expect(scan.closest('.diagnosis-page')).toBeNull();
     expect(scan.closest('.scientific-workflow')).toBeNull();
     expect(scan.style.color).toBe('var(--diag-muted, #999)');
@@ -52,7 +63,7 @@ describe('shared diagnosis component theme boundaries', () => {
     localStorage.clear();
     render(<ConfigProvider theme={{ token: { colorBgContainer: '#fafafa' } }}><MemoryRouter initialEntries={['/ai/projects/p']}><Routes><Route element={<App />}><Route path="*" element={<EmbeddedTools />} /></Route></Routes></MemoryRouter></ConfigProvider>);
     expect(screen.getByTestId('content-color')).toHaveTextContent('#1B2028');
-    expect(screen.getByText('正在扫描文件...').closest('.scientific-workflow')).not.toBeNull();
+    expect((await startUpload()).closest('.scientific-workflow')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '一键通俗解释' }));
     const answer = await screen.findByText('离线验证回答');
     expect(answer.closest('.diagnosis-explain-answer')).toHaveAttribute('style', expect.stringContaining('var(--diag-field, #f6f8fa)'));
